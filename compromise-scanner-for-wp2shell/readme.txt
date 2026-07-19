@@ -4,7 +4,7 @@ Tags: security, malware, forensics, wp2shell, vulnerability
 Requires at least: 5.6
 Tested up to: 7.0
 Requires PHP: 7.2
-Stable tag: 1.0.1
+Stable tag: 1.1.0
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -25,6 +25,8 @@ It inspects the database and the plugin directory for artifacts the exploit leav
 * Webshell plugin files or directories matching `wp2shell_*`.
 
 **How it reads:** the weighted score maps to *No indicators* (under 25), *Some indicators* (25–49), or *Multiple indicators* (50+). Each check is shown with its severity and detail so you can verify it yourself. Matched checks are not proof of a breach.
+
+**Export:** the **Export report (.zip)** button downloads a zip archive for record-keeping or to hand to an investigator. Because the exploit hides its SQL injection and pre-auth admin creation inside a REST batch request body — which web servers do not log — the database artifacts are the primary evidence, so the archive includes the raw rows a human needs to review: the report as JSON and plain text, the relevant `oembed_cache`, `customize_changeset`, suspect posts, suspect users (exploit-default logins/emails and new administrators; never password hashes), orphaned usermeta and changed plugin files, plus `LOG-COLLECTION-GUIDE.txt` listing the server-side logs to gather by hand (the plugin cannot read those itself). If the server lacks the PHP zip extension, a single JSON file with the same data is downloaded instead. The export is generated on the fly and stores nothing on the site.
 
 This is a focused, single-purpose tool. It is best-effort: matched checks are not proof of a breach on their own, and an all-clear result is not a guarantee. Do not act on this quick check alone — verify matched checks with your webmaster, consider a proper investigation (server and access logs, file integrity) if anything is unexplained, and treat reinstalling WordPress as a last resort. It complements, and does not replace, updating core and a professional investigation.
 
@@ -55,6 +57,9 @@ It means no known wp2shell artifacts were found. A careful attacker can remove t
 
 == Changelog ==
 
+= 1.1.0 =
+* New: an **Export report (.zip)** button on the scan screen. The archive contains the report (JSON + plain text), the raw database rows an investigator needs to review — `oembed_cache`, `customize_changeset`, suspect posts, suspect users (exploit-default logins/emails and new administrators; never password hashes or session tokens), orphaned usermeta, user-ID accounting, and changed plugin files — and a `LOG-COLLECTION-GUIDE.txt` explaining which server-side logs to collect by hand. Because the exploit hides its SQL injection and admin creation in a request body that web servers do not log, these database rows are the primary evidence. Rows and content excerpts are capped so the archive stays reviewable. Falls back to a single JSON download when the PHP zip extension is missing. The archive is built in a temporary file removed in the same request — the plugin still changes nothing on the site.
+
 = 1.0.1 =
 * The user-ID-gap check no longer matches on shared-user-table installs (multisite or platform hosting such as WordPress.com), where IDs are allocated platform-wide, and ignores gaps that dwarf the account count (imports, bulk cleanup). It explains in the detail column why it was not counted.
 * The new-accounts check now counts only administrator accounts, as the exploit creates an administrator; ordinary sign-ups on sites with open registration no longer match.
@@ -64,6 +69,9 @@ It means no known wp2shell artifacts were found. A careful attacker can remove t
 * Initial release: read-only scan with a dedicated admin screen, a separate version-status panel, severity-graded checks, and objective, non-alarming reporting.
 
 == Upgrade Notice ==
+
+= 1.1.0 =
+Adds an Export report (.zip) button: report plus the raw database evidence for review and a guide to the server logs to collect.
 
 = 1.0.1 =
 Fewer false positives: the user-ID-gap check understands shared hosting (e.g. WordPress.com), and the new-accounts check counts administrators only.
