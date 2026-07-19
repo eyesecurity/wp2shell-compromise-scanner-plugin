@@ -1,0 +1,40 @@
+name: Release
+
+# Builds an installable plugin zip and attaches it to a GitHub Release
+# whenever a version tag (v1.2.3) is pushed.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      PLUGIN: compromise-scanner-for-wp2shell
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches plugin + readme versions
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          HDR=$(grep -oiE 'Version:[[:space:]]*[0-9][0-9.]*' "$PLUGIN/$PLUGIN.php" | head -1 | grep -oE '[0-9][0-9.]*')
+          STABLE=$(grep -oiE 'Stable tag:[[:space:]]*[0-9][0-9.]*' "$PLUGIN/readme.txt" | head -1 | grep -oE '[0-9][0-9.]*')
+          echo "tag=$TAG  header=$HDR  stable_tag=$STABLE"
+          if [ "$TAG" != "$HDR" ] || [ "$TAG" != "$STABLE" ]; then
+            echo "::error::Version mismatch — tag ($TAG), plugin header ($HDR), and readme Stable tag ($STABLE) must all match."
+            exit 1
+          fi
+
+      - name: Build plugin zip
+        run: zip -r "${PLUGIN}.zip" "$PLUGIN" -x '*.DS_Store' '*/.*'
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.PLUGIN }}.zip
+          generate_release_notes: true
