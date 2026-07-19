@@ -15,3 +15,6 @@ Thumbs.db
 # build output (release zips are attached to GitHub Releases)
 dist/
 /*.zip
+
+# project instructions stay local, not published
+CLAUDE.md
