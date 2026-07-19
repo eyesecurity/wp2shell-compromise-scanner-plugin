@@ -9,11 +9,18 @@ on any install, patched or not.
 > separate **wp2shell Temporary Hotpatch** (or just update core). Update to 6.9.5 / 7.0.2 / 6.8.6 as
 > the real fix.
 
+![The scan screen: version status, forensic verdict and score, and severity-graded findings](assets/screenshot-scan-screen.png)
+
+## Get it
+
+- **Download:** [`compromise-scanner-for-wp2shell.zip` — latest release](https://github.com/eyesecurity/wp2shell-compromise-scanner-plugin/releases/latest/download/compromise-scanner-for-wp2shell.zip)
+- **WordPress plugin directory:** [Compromise Scanner for wp2shell](https://wordpress.org/plugins/compromise-scanner-for-wp2shell/) *(placeholder — link goes live once the plugin is approved on WordPress.org)*
+
 ## Install
-Plugins → Add New → Upload Plugin → `dist/compromise-scanner-for-wp2shell.zip` → Install → **Activate**.
-Open **wp2shell Scanner** in the admin menu, then click **Run scan** to see the scored verdict and the
-severity-graded findings. Remove it any time with the **Remove this plugin** button on the scan screen
-(or deactivate/delete normally).
+Download the zip above, then Plugins → Add New → Upload Plugin → select the zip → Install →
+**Activate**. Open **wp2shell Scanner** in the admin menu, then click **Run scan** to see the scored
+verdict and the severity-graded findings. Remove it any time with the **Remove this plugin** button on
+the scan screen (or deactivate/delete normally).
 
 ## Verdict
 Weighted, read-only indicators map to a score: **>=50 Compromised, 25–49 Needs review, <25 Clean.**
