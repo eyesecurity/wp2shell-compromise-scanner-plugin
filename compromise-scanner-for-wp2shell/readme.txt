@@ -4,7 +4,7 @@ Tags: security, malware, forensics, wp2shell, vulnerability
 Requires at least: 5.6
 Tested up to: 7.0
 Requires PHP: 7.2
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -20,7 +20,7 @@ It inspects the database and the plugin directory for artifacts the exploit leav
 
 * `oembed_cache` entries that loop back to your own site, that number exactly three, or that were created around the disclosure date (the exploit uses oembed rendering as a write primitive).
 * Object-graph artifacts: posts with implausibly high parent IDs, known proof-of-concept titles/slugs, and `customize_changeset` entries created since disclosure.
-* Account artifacts: the `wp2_` login prefix and `@wp2shell.invalid` email used by public exploit code, and non-founder accounts created since disclosure.
+* Account artifacts: the `wp2_` login prefix and `@wp2shell.invalid` email used by public exploit code, and non-founder administrator accounts created since disclosure.
 * Deleted-admin traces: orphaned user metadata and gaps in the user-ID sequence (create-then-delete).
 * Webshell plugin files or directories matching `wp2shell_*`.
 
@@ -41,7 +41,7 @@ This is a focused, single-purpose tool. It is best-effort: matched checks are no
 No. It only reads the database and lists files in the plugin directory. It never creates, edits, or deletes posts, users, options, or files (other than removing itself when you click the self-destruct button).
 
 = Does it fix the vulnerability? =
-No. It only detects artifacts. Update WordPress core to a fixed version (6.9.5 / 7.0.2 or later) to close the vulnerability.
+No. It only detects artifacts. Update WordPress core to a fixed version (6.8.6 / 6.9.5 / 7.0.2 or later) to close the vulnerability.
 
 = A check is marked "Matched" but I know it is legitimate. =
 That can happen — for example, three recent legitimate embeds, or an administrator you onboarded recently, can match individual checks. The verdict is a weighted score across many indicators; review each detected item against your own records.
@@ -55,10 +55,18 @@ It means no known wp2shell artifacts were found. A careful attacker can remove t
 
 == Changelog ==
 
+= 1.0.1 =
+* The user-ID-gap check no longer matches on shared-user-table installs (multisite or platform hosting such as WordPress.com), where IDs are allocated platform-wide, and ignores gaps that dwarf the account count (imports, bulk cleanup). It explains in the detail column why it was not counted.
+* The new-accounts check now counts only administrator accounts, as the exploit creates an administrator; ordinary sign-ups on sites with open registration no longer match.
+* Documentation: the fixed-version list consistently includes the 6.8.6 backport.
+
 = 1.0.0 =
 * Initial release: read-only scan with a dedicated admin screen, a separate version-status panel, severity-graded checks, and objective, non-alarming reporting.
 
 == Upgrade Notice ==
+
+= 1.0.1 =
+Fewer false positives: the user-ID-gap check understands shared hosting (e.g. WordPress.com), and the new-accounts check counts administrators only.
 
 = 1.0.0 =
 Initial release.

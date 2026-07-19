@@ -3,7 +3,7 @@
  * Plugin Name:       Compromise Scanner for wp2shell
  * Plugin URI:        https://github.com/eyesecurity/wp2shell-compromise-scanner-plugin
  * Description:       Read-only forensic scanner that inspects the database and plugin directory for artifacts left by the WordPress core exploit chain tracked as CVE-2026-63030 and CVE-2026-60137. It reports a scored verdict on its own screen and changes nothing on the site.
- * Version:           1.0.0
+ * Version:           1.0.1
  * Requires at least: 5.6
  * Requires PHP:      7.2
  * Author:            Eye Security
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'WP2SHELL_SCAN_VERSION', '1.0.0' );
+define( 'WP2SHELL_SCAN_VERSION', '1.0.1' );
 define( 'WP2SHELL_SCAN_SLUG', 'compromise-scanner-for-wp2shell' );
 define( 'WP2SHELL_SCAN_OPTION', 'wp2shell_scan_result' );
 
@@ -149,12 +149,18 @@ function wp2shell_scan_scan( $force = false ) {
 	$wp2_emails = $wpdb->get_col( "SELECT user_email FROM {$wpdb->users} WHERE user_email LIKE '%@wp2shell.invalid'" );
 	$add( __( 'Accounts using an @wp2shell.invalid email (exploit default)', 'compromise-scanner-for-wp2shell' ), 'critical', 20, $wp2_emails ? implode( ', ', $wp2_emails ) : '', ! empty( $wp2_emails ) );
 	$founder = (int) $wpdb->get_var( "SELECT MIN(ID) FROM {$wpdb->users}" );
+	// Administrators only: the exploit creates an admin, and counting every registration would
+	// flag ordinary subscriber sign-ups on sites with open registration.
 	$new_admins = (int) $wpdb->get_var( $wpdb->prepare(
-		"SELECT COUNT(*) FROM {$wpdb->users} WHERE user_registered >= %s AND ID > %d",
+		"SELECT COUNT(DISTINCT u.ID) FROM {$wpdb->users} u
+		 INNER JOIN {$wpdb->usermeta} m ON m.user_id = u.ID
+		 WHERE u.user_registered >= %s AND u.ID > %d AND m.meta_key = %s AND m.meta_value LIKE %s",
 		$disclosure,
-		$founder
+		$founder,
+		$wpdb->get_blog_prefix() . 'capabilities',
+		'%' . $wpdb->esc_like( '"administrator"' ) . '%'
 	) );
-	$add( __( 'Non-founder accounts registered on or after disclosure', 'compromise-scanner-for-wp2shell' ), 'high', 25, (string) $new_admins, $new_admins > 0 );
+	$add( __( 'Non-founder administrator accounts registered on or after disclosure', 'compromise-scanner-for-wp2shell' ), 'high', 25, (string) $new_admins, $new_admins > 0 );
 
 	/* Deleted-admin ghosts. */
 	$orphaned = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->usermeta} m LEFT JOIN {$wpdb->users} u ON u.ID=m.user_id WHERE u.ID IS NULL" );
@@ -163,13 +169,27 @@ function wp2shell_scan_scan( $force = false ) {
 	$count  = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->users}" );
 	$auto   = (int) $wpdb->get_var( $wpdb->prepare( "SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s", $wpdb->users ) );
 	$gap    = ( $max_id - $count ) + ( $auto > 0 ? max( 0, $auto - 1 - $max_id ) : 0 );
-	$gap_detail = $gap > 0
+	// Two guards against environmental gaps: (1) on shared-user-table installs (multisite
+	// networks, CUSTOM_USER_TABLE, platform hosts such as WordPress.com) IDs are allocated
+	// platform-wide, so gaps carry no signal for this site; (2) the exploit's create-then-delete
+	// leaves only a handful of missing IDs, so a gap that dwarfs the account count points to
+	// imports, spam cleanup, or shared hosting rather than an attack.
+	$shared_users = is_multisite() || defined( 'CUSTOM_USER_TABLE' );
+	$plausible    = ! $shared_users && $gap > 0 && $gap <= 10 * max( 10, $count );
+	if ( $shared_users ) {
+		$gap_detail = __( 'Not evaluated: the user table is shared across sites (multisite or platform hosting), so ID gaps are expected here.', 'compromise-scanner-for-wp2shell' );
+	} elseif ( $gap > 0 && ! $plausible ) {
+		/* translators: 1: number of missing IDs, 2: user count. */
+		$gap_detail = sprintf( __( '%1$d missing IDs vs %2$d accounts — far too large for create-then-delete; typical of platform hosting, imports, or bulk cleanup, so not counted.', 'compromise-scanner-for-wp2shell' ), $gap, $count );
+	} elseif ( $gap > 0 ) {
 		/* translators: 1: number of missing IDs, 2: AUTO_INCREMENT value, 3: highest user ID, 4: user count. */
-		? sprintf( __( '%1$d missing (auto_increment %2$d, max ID %3$d, %4$d accounts)', 'compromise-scanner-for-wp2shell' ), $gap, $auto, $max_id, $count )
-		: '';
-	// Weak on its own (legitimate user deletions, imports, and multisite churn also leave gaps),
-	// so it carries little weight and only corroborates stronger indicators.
-	$add( __( 'Gap in user IDs, consistent with create-then-delete', 'compromise-scanner-for-wp2shell' ), 'low', 5, $gap_detail, $gap > 0 );
+		$gap_detail = sprintf( __( '%1$d missing (auto_increment %2$d, max ID %3$d, %4$d accounts)', 'compromise-scanner-for-wp2shell' ), $gap, $auto, $max_id, $count );
+	} else {
+		$gap_detail = '';
+	}
+	// Weak on its own (legitimate user deletions and imports also leave gaps), so it carries
+	// little weight and only corroborates stronger indicators.
+	$add( __( 'Gap in user IDs, consistent with create-then-delete', 'compromise-scanner-for-wp2shell' ), 'low', 5, $gap_detail, $plausible );
 
 	/* Webshell plugin directories or loose files. */
 	$shells = array();
@@ -343,7 +363,7 @@ function wp2shell_scan_render_page() {
 		return;
 	}
 	$result       = wp2shell_scan_scan( false );
-	$verdict       = isset( $result['verdict'] ) ? $result['verdict'] : 'clean';
+	$verdict      = isset( $result['verdict'] ) ? $result['verdict'] : 'clean';
 	$vmeta        = wp2shell_scan_verdict_meta( $verdict );
 	$score        = isset( $result['score'] ) ? (int) $result['score'] : 0;
 	$ran          = isset( $result['ran'] ) ? (int) $result['ran'] : 0;

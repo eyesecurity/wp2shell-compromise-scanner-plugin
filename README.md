@@ -23,20 +23,22 @@ verdict and the severity-graded findings. Remove it any time with the **Remove t
 the scan screen (or deactivate/delete normally).
 
 ## Verdict
-Weighted, read-only indicators map to a score: **>=50 Compromised, 25–49 Needs review, <25 Clean.**
-The strongest signal is the `oembed_cache` group (loopback reference / count-of-three / date window),
-plus high-parent-ID and PoC-titled posts, `customize_changeset` entries, `wp2_` logins and
-`@wp2shell.invalid` emails, new non-founder admins, orphaned usermeta, `wp_users` id gaps, and
-leftover `wp2shell_*` webshell files or directories. It does not rely on any single naming convention.
+Weighted, read-only indicators map to a score: **50+ Multiple indicators, 25–49 Some indicators,
+under 25 No indicators.** The strongest signal is the `oembed_cache` group (loopback reference /
+count-of-three / date window), plus high-parent-ID and PoC-titled posts, `customize_changeset`
+entries, `wp2_` logins and `@wp2shell.invalid` emails, new non-founder admins, orphaned usermeta,
+`wp_users` id gaps, and leftover `wp2shell_*` webshell files or directories. It does not rely on any
+single naming convention.
 
 ## Important — please read
 This scanner is **best-effort, not proof.** It looks for *known* leftover traces of one specific
 exploit chain, so its output can be wrong in both directions:
 
-- A **Needs review** or **Compromised** verdict is **not** confirmation of a breach — indicators can
-  have innocent causes (**false positives**), and every flagged item must be verified by a human.
-- A **Clean** verdict is **not** a guarantee — a careful attacker can remove their own traces and a
-  different or future attack may leave none (**false negatives**).
+- A **Some indicators** or **Multiple indicators** verdict is **not** confirmation of a breach —
+  indicators can have innocent causes (**false positives**), and every flagged item must be verified
+  by a human.
+- A **No indicators** verdict is **not** a guarantee — a careful attacker can remove their own traces
+  and a different or future attack may leave none (**false negatives**).
 
 It is **not** a substitute for updating WordPress core or for a proper incident investigation by a
 qualified professional. Do not make remediation, disclosure, or "all clear" decisions on this tool's
