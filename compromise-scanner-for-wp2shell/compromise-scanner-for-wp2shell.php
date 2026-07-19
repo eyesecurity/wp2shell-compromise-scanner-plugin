@@ -22,6 +22,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 define( 'WP2SHELL_SCAN_VERSION', '1.1.0' );
 define( 'WP2SHELL_SCAN_SLUG', 'compromise-scanner-for-wp2shell' );
 define( 'WP2SHELL_SCAN_OPTION', 'wp2shell_scan_result' );
+// Public disclosure date of the wp2shell chain; the date-window checks and the evidence
+// export both key off this. See CLAUDE.md before changing it.
+define( 'WP2SHELL_SCAN_DISCLOSURE', '2026-07-17 00:00:00' );
+// Row cap per evidence table and character cap per content excerpt in the export, so the
+// archive stays reviewable and bounded even on a busy or heavily seeded site.
+define( 'WP2SHELL_SCAN_EVIDENCE_MAX_ROWS', 500 );
+define( 'WP2SHELL_SCAN_EVIDENCE_MAX_CHARS', 2000 );
 
 /**
  * Classify the running core version against the wp2shell fix releases.
@@ -90,7 +97,7 @@ function wp2shell_scan_scan( $force = false ) {
 
 	global $wpdb;
 	// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- A forensic scanner must read the live database directly; the whole result is cached in the WP2SHELL_SCAN_OPTION option, so this does not run on every page load.
-	$disclosure = '2026-07-17 00:00:00';
+	$disclosure = WP2SHELL_SCAN_DISCLOSURE;
 	$result     = array(
 		'ran'     => time(),
 		'score'   => 0,
@@ -261,13 +268,140 @@ function wp2shell_scan_severity_meta( $severity ) {
 }
 
 /**
- * Assemble everything the scan knows into one machine-readable export payload.
+ * Collect the actual database rows and file entries a human investigator needs to review.
  *
- * @param array $result  Scan result from wp2shell_scan_scan().
- * @param array $vstatus Version status from wp2shell_scan_version_status().
+ * This is the point of the export: because the wp2shell chain smuggles its SQLi and the
+ * pre-auth user creation inside a REST batch POST body — which web servers do not log — the
+ * database artifacts are the primary evidence, not the access log. We hand over the raw rows
+ * (read-only SELECTs, capped and excerpted) so an investigator can judge them directly.
+ *
+ * Privacy: only the *suspect* subset of users is exported (never the whole user table), and
+ * password hashes and session tokens are never selected. Content columns are excerpted to
+ * WP2SHELL_SCAN_EVIDENCE_MAX_CHARS and each table to WP2SHELL_SCAN_EVIDENCE_MAX_ROWS.
+ *
  * @return array
  */
-function wp2shell_scan_export_payload( $result, $vstatus ) {
+function wp2shell_scan_collect_evidence() {
+	global $wpdb;
+	// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Forensic evidence must be read live from the database; the export is user-initiated and never cached.
+	$disclosure = WP2SHELL_SCAN_DISCLOSURE;
+	$rows       = (int) WP2SHELL_SCAN_EVIDENCE_MAX_ROWS;
+	$chars      = (int) WP2SHELL_SCAN_EVIDENCE_MAX_CHARS;
+	$evidence   = array(
+		'_about' => sprintf(
+			/* translators: 1: max rows per table, 2: max characters per excerpt. */
+			__( 'Read-only evidence for human review. Each table is capped at %1$d rows and content excerpts at %2$d characters. Password hashes and session tokens are never included. Only suspect users are listed, not the whole user table.', 'compromise-scanner-for-wp2shell' ),
+			$rows,
+			$chars
+		),
+	);
+
+	// oembed_cache — the write primitive the chain abuses; content can hold the forged payload.
+	$evidence['oembed_cache'] = $wpdb->get_results( $wpdb->prepare(
+		"SELECT ID, post_author, post_date, post_date_gmt, post_status, post_title, post_name, guid, LEFT(post_content, %d) AS post_content_excerpt
+		 FROM {$wpdb->posts} WHERE post_type='oembed_cache' ORDER BY post_date DESC LIMIT %d",
+		$chars,
+		$rows
+	), ARRAY_A );
+
+	// customize_changeset — the chain recasts the forged post into one of these.
+	$evidence['customize_changeset'] = $wpdb->get_results( $wpdb->prepare(
+		"SELECT ID, post_author, post_date, post_date_gmt, post_status, post_parent, post_title, post_name, LEFT(post_content, %d) AS post_content_excerpt
+		 FROM {$wpdb->posts} WHERE post_type='customize_changeset' ORDER BY post_date DESC LIMIT %d",
+		$chars,
+		$rows
+	), ARRAY_A );
+
+	// Object-graph poisoning: implausible parent IDs or known PoC titles/slugs.
+	$evidence['suspect_posts'] = $wpdb->get_results( $wpdb->prepare(
+		"SELECT ID, post_type, post_author, post_date, post_status, post_parent, post_title, post_name
+		 FROM {$wpdb->posts}
+		 WHERE ( post_type IN ('customize_changeset','nav_menu_item','request') AND post_parent >= 1000000 )
+		    OR ( post_type IN ('customize_changeset','nav_menu_item','request','oembed_cache')
+		         AND ( post_title IN ('trigger','nav','parse','changeset','seed') OR post_name IN ('trigger','nav','parse','changeset','seed') ) )
+		 ORDER BY ID DESC LIMIT %d",
+		$rows
+	), ARRAY_A );
+
+	// Suspect users only: exploit-default login/email, or any administrator registered since
+	// disclosure. Never user_pass. Roles pulled from the capabilities meta for context.
+	$cap_key = $wpdb->get_blog_prefix() . 'capabilities';
+	$evidence['suspect_users'] = $wpdb->get_results( $wpdb->prepare(
+		"SELECT u.ID, u.user_login, u.user_email, u.user_registered, u.user_status,
+		        (SELECT m.meta_value FROM {$wpdb->usermeta} m WHERE m.user_id=u.ID AND m.meta_key=%s LIMIT 1) AS capabilities
+		 FROM {$wpdb->users} u
+		 WHERE u.user_login LIKE %s
+		    OR u.user_email LIKE %s
+		    OR ( u.user_registered >= %s AND EXISTS (
+		            SELECT 1 FROM {$wpdb->usermeta} m2
+		            WHERE m2.user_id=u.ID AND m2.meta_key=%s AND m2.meta_value LIKE %s ) )
+		 ORDER BY u.user_registered DESC LIMIT %d",
+		$cap_key,
+		$wpdb->esc_like( 'wp2_' ) . '%',
+		'%' . $wpdb->esc_like( '@wp2shell.invalid' ),
+		$disclosure,
+		$cap_key,
+		'%' . $wpdb->esc_like( '"administrator"' ) . '%',
+		$rows
+	), ARRAY_A );
+
+	// Orphaned usermeta left by deleted accounts — meta_value excerpted (may hold role/cap data).
+	$evidence['orphaned_usermeta'] = $wpdb->get_results( $wpdb->prepare(
+		"SELECT m.umeta_id, m.user_id, m.meta_key, LEFT(m.meta_value, %d) AS meta_value_excerpt
+		 FROM {$wpdb->usermeta} m LEFT JOIN {$wpdb->users} u ON u.ID=m.user_id
+		 WHERE u.ID IS NULL ORDER BY m.umeta_id DESC LIMIT %d",
+		$chars,
+		$rows
+	), ARRAY_A );
+
+	// User-ID accounting, so an investigator can see the create-then-delete gap directly.
+	$evidence['user_id_accounting'] = array(
+		'min_id'         => (int) $wpdb->get_var( "SELECT MIN(ID) FROM {$wpdb->users}" ),
+		'max_id'         => (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->users}" ),
+		'count'          => (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->users}" ),
+		'auto_increment' => (int) $wpdb->get_var( $wpdb->prepare( "SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s", $wpdb->users ) ),
+		'shared_table'   => ( is_multisite() || defined( 'CUSTOM_USER_TABLE' ) ),
+	);
+
+	// Filesystem: webshell dirs/files, plus plugin files modified since disclosure (both truncated).
+	$files    = array();
+	$webshell = array();
+	if ( defined( 'WP_PLUGIN_DIR' ) ) {
+		$webshell = array_merge(
+			(array) glob( WP_PLUGIN_DIR . '/wp2shell_*', GLOB_ONLYDIR ),
+			(array) glob( WP_PLUGIN_DIR . '/wp2shell_*.php' )
+		);
+		$since = strtotime( $disclosure );
+		foreach ( (array) glob( WP_PLUGIN_DIR . '/*/*.php' ) as $php ) {
+			$mtime = @filemtime( $php ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- filemtime warns on a race; treat unreadable as no evidence.
+			if ( $mtime && $mtime >= $since ) {
+				$files[] = array(
+					'path'      => str_replace( WP_PLUGIN_DIR . '/', '', $php ),
+					'size'      => (int) @filesize( $php ), // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- as above.
+					'mtime_gmt' => gmdate( 'Y-m-d H:i:s', $mtime ),
+				);
+				if ( count( $files ) >= $rows ) {
+					break;
+				}
+			}
+		}
+	}
+	$evidence['webshell_paths']            = array_map( 'strval', $webshell );
+	$evidence['plugin_files_since_disclosure'] = $files;
+	// phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+	return $evidence;
+}
+
+/**
+ * Assemble everything the scan knows into one machine-readable export payload.
+ *
+ * @param array $result   Scan result from wp2shell_scan_scan().
+ * @param array $vstatus  Version status from wp2shell_scan_version_status().
+ * @param array $evidence Raw evidence rows from wp2shell_scan_collect_evidence().
+ * @return array
+ */
+function wp2shell_scan_export_payload( $result, $vstatus, $evidence = array() ) {
 	return array(
 		'generator'      => 'compromise-scanner-for-wp2shell/' . WP2SHELL_SCAN_VERSION,
 		'generated_utc'  => gmdate( 'Y-m-d\TH:i:s\Z' ),
@@ -281,6 +415,7 @@ function wp2shell_scan_export_payload( $result, $vstatus ) {
 			'compromised' => 50,
 		),
 		'scan'           => $result,
+		'evidence'       => $evidence,
 	);
 }
 
@@ -328,18 +463,111 @@ function wp2shell_scan_export_text( $payload ) {
 			'' !== $item['detail'] ? ' -- ' . $item['detail'] : ''
 		);
 	}
+	if ( ! empty( $payload['evidence'] ) ) {
+		$ev      = $payload['evidence'];
+		$counts  = array(
+			'oembed_cache'                  => 'oembed_cache rows',
+			'customize_changeset'           => 'customize_changeset rows',
+			'suspect_posts'                 => 'suspect posts (high parent ID / PoC title)',
+			'suspect_users'                 => 'suspect users (exploit login/email or new admin)',
+			'orphaned_usermeta'             => 'orphaned usermeta rows',
+			'webshell_paths'                => 'webshell paths (wp2shell_*)',
+			'plugin_files_since_disclosure' => 'plugin .php files modified since disclosure',
+		);
+		$lines[] = '';
+		$lines[] = 'Raw evidence collected for review (full rows in evidence/*.json and scan-report.json):';
+		foreach ( $counts as $key => $label ) {
+			if ( isset( $ev[ $key ] ) ) {
+				$lines[] = sprintf( '  %-45s %d', $label, count( (array) $ev[ $key ] ) );
+			}
+		}
+	}
 	$lines[] = '';
 	$lines[] = 'Matched checks are not proof of a breach: each can have an ordinary cause and must be';
 	$lines[] = 'verified individually. An all-clear result is not a guarantee either. This report is';
-	$lines[] = 'best-effort and does not replace a proper investigation.';
+	$lines[] = 'best-effort and does not replace a proper investigation. The database rows in this';
+	$lines[] = 'archive are the primary evidence for this exploit; see LOG-COLLECTION-GUIDE.txt for the';
+	$lines[] = 'server-side logs to gather alongside them (this plugin cannot read those itself).';
 	return implode( "\n", $lines ) . "\n";
 }
 
 /**
- * Handle the "Export report" action (nonce-protected): stream the current scan result
- * as a zip archive (scan-report.json + scan-report.txt), or as plain JSON when
- * ZipArchive is unavailable. The zip is built in a wp_tempnam() temp file that is
- * deleted in the same request — the export never writes site data.
+ * A hosting-agnostic guide telling the operator which server-side logs to collect by hand.
+ *
+ * The wp2shell chain hides its SQLi and pre-auth user creation inside a REST batch POST body,
+ * which web servers do not log — so the database rows this plugin exports are the primary
+ * evidence. These logs corroborate them (source IP, timing, entrypoint) but live outside
+ * WordPress, so the plugin cannot read them; this tells a human where to look on a real host.
+ *
+ * @param array $payload Export payload (for the disclosure/site context lines).
+ * @return string
+ */
+function wp2shell_scan_log_guide( $payload ) {
+	$disclosure = substr( WP2SHELL_SCAN_DISCLOSURE, 0, 10 );
+	$g   = array();
+	$g[] = 'wp2shell — server-side logs to collect (real-world hosting)';
+	$g[] = str_repeat( '=', 60 );
+	$g[] = 'Site: ' . $payload['site'] . '   Disclosure date: ' . $disclosure;
+	$g[] = '';
+	$g[] = 'Why: the exploit smuggles its SQL injection and the pre-auth admin creation inside a';
+	$g[] = 'REST /batch/v1 POST body. Web servers log the URL but NOT the body, so those steps';
+	$g[] = 'usually leave no access-log line. The database rows in this archive are therefore the';
+	$g[] = 'primary evidence. Collect the logs below to corroborate source IP, timing and entrypoint.';
+	$g[] = 'On managed/shared hosting you may need to ask the host for logs older than a few days,';
+	$g[] = 'or logs may be rotated away — if a source only goes back a few days it cannot cover the';
+	$g[] = 'disclosure date above, so "nothing found" there means nothing.';
+	$g[] = '';
+	$g[] = '1. WEB SERVER ACCESS LOG (highest-value request-level tell)';
+	$g[] = '   Apache: /var/log/apache2/access.log (Debian/Ubuntu), /var/log/httpd/access_log (RHEL),';
+	$g[] = '           or per-vhost logs; cPanel: /home/<user>/logs/ or /usr/local/apache/domlogs/<domain>.';
+	$g[] = '   nginx:  /var/log/nginx/access.log or per-server-block access_log path.';
+	$g[] = '   Managed (Kinsta/WP Engine/Flywheel/Pantheon): download from the host dashboard/CLI.';
+	$g[] = '   Grep for the entrypoint and any webshell hits:';
+	$g[] = '     grep -aE "rest_route=/batch/v1|/wp-json/batch/v1|/wp-content/plugins/wp2shell_" access.log';
+	$g[] = '   Look for POSTs to those paths, non-browser user agents (python-requests, curl, Go-http),';
+	$g[] = '   and request bursts from one IP around the dates of the database rows in this archive.';
+	$g[] = '';
+	$g[] = '2. WEB SERVER / PHP ERROR LOG (can contain the full injected query if the SQLi errored)';
+	$g[] = '   Apache: /var/log/apache2/error.log or /var/log/httpd/error_log.';
+	$g[] = '   PHP-FPM: pool error log (e.g. /var/log/php*-fpm.log) or the path in php.ini "error_log".';
+	$g[] = '     grep -aE "WordPress database error|post_author NOT IN|UNION ALL SELECT|serve_batch_request" error.log';
+	$g[] = '';
+	$g[] = '3. WORDPRESS debug.log (only if WP_DEBUG_LOG was ON before the incident)';
+	$g[] = '   wp-content/debug.log — would mirror the $wpdb error and oembed fetch warnings.';
+	$g[] = '';
+	$g[] = '4. WAF / CDN LOGS (Cloudflare, Sucuri, etc.) — often the ONLY place the POST body or a';
+	$g[] = '   rule match (author__not_in / UNION) is retained, and the real client IP behind the CDN.';
+	$g[] = '   Export from the WAF/CDN dashboard for the window around the disclosure date.';
+	$g[] = '';
+	$g[] = '5. SECURITY / AUDIT PLUGIN LOGS (Wordfence live traffic, WP Activity Log, Sucuri) —';
+	$g[] = '   the application layer that CAN record the user creation and the admin login that the';
+	$g[] = '   raw access log misses. Check for a new administrator and its first login.';
+	$g[] = '';
+	$g[] = '6. MAIL LOG — WordPress emails the admin on new-user registration; a delivered/queued';
+	$g[] = '   "New User Registration" mail near the incident corroborates the forged account.';
+	$g[] = '   /var/log/mail.log, /var/log/maillog, or the host mail dashboard.';
+	$g[] = '';
+	$g[] = '7. FILE INTEGRITY — compare against a known-good backup and list recently changed files:';
+	$g[] = '     find wp-content -newermt "' . $disclosure . '" -name "*.php" -printf "%TY-%Tm-%Td %TH:%TM %p\\n"';
+	$g[] = '   (This plugin already lists plugin-dir changes it can see in evidence/filesystem.json.)';
+	$g[] = '';
+	$g[] = 'Handle these logs as potential evidence: copy them read-only, preserve timestamps, and';
+	$g[] = 'involve a security professional before remediating. This guide is a starting point, not a';
+	$g[] = 'complete incident-response procedure.';
+	return implode( "\n", $g ) . "\n";
+}
+
+/**
+ * Handle the "Export report" action (nonce-protected): stream the current scan result and the
+ * raw forensic evidence as a zip archive, or as a single JSON payload when ZipArchive is
+ * unavailable. The zip is built in a wp_tempnam() temp file that is deleted in the same request
+ * — the export only reads site data, never writes it.
+ *
+ * Zip layout:
+ *   scan-report.json                     full machine-readable payload (summary + evidence)
+ *   scan-report.txt                      human-readable summary
+ *   LOG-COLLECTION-GUIDE.txt             which server-side logs to gather by hand
+ *   evidence/<table>.json                each raw evidence set, split out for review
  */
 add_action( 'admin_post_wp2shell_scan_export', function () {
 	if ( ! current_user_can( 'manage_options' ) ) {
@@ -347,10 +575,11 @@ add_action( 'admin_post_wp2shell_scan_export', function () {
 	}
 	check_admin_referer( 'wp2shell_scan_export' );
 
-	$payload = wp2shell_scan_export_payload( wp2shell_scan_scan( false ), wp2shell_scan_version_status() );
-	$json    = (string) wp_json_encode( $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
-	$host    = (string) wp_parse_url( home_url(), PHP_URL_HOST );
-	$base    = sanitize_file_name( 'wp2shell-scan-report_' . $host . '_' . gmdate( 'Ymd-His' ) );
+	$evidence = wp2shell_scan_collect_evidence();
+	$payload  = wp2shell_scan_export_payload( wp2shell_scan_scan( false ), wp2shell_scan_version_status(), $evidence );
+	$json     = (string) wp_json_encode( $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
+	$host     = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+	$base     = sanitize_file_name( 'wp2shell-scan-report_' . $host . '_' . gmdate( 'Ymd-His' ) );
 
 	nocache_headers();
 
@@ -363,6 +592,16 @@ add_action( 'admin_post_wp2shell_scan_export', function () {
 		if ( $tmp && true === $zip->open( $tmp, ZipArchive::OVERWRITE ) ) {
 			$zip->addFromString( $base . '/scan-report.json', $json );
 			$zip->addFromString( $base . '/scan-report.txt', wp2shell_scan_export_text( $payload ) );
+			$zip->addFromString( $base . '/LOG-COLLECTION-GUIDE.txt', wp2shell_scan_log_guide( $payload ) );
+			foreach ( $evidence as $name => $set ) {
+				if ( '_about' === $name ) {
+					continue;
+				}
+				$zip->addFromString(
+					$base . '/evidence/' . sanitize_file_name( $name ) . '.json',
+					(string) wp_json_encode( $set, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES )
+				);
+			}
 			$zip->close();
 			WP_Filesystem();
 			global $wp_filesystem;
@@ -559,7 +798,7 @@ function wp2shell_scan_render_page() {
 					<div style="font-size:14px;padding-top:4px"><?php echo $ran ? esc_html( wp_date( 'Y-m-d H:i', $ran ) ) : esc_html__( 'never', 'compromise-scanner-for-wp2shell' ); ?></div>
 				</div>
 				<div style="margin-left:auto;display:flex;gap:8px;align-items:center">
-					<a href="<?php echo esc_url( $export_url ); ?>" class="button" title="<?php echo esc_attr__( 'Download the current result as a zip archive (JSON + plain text) to keep for your records or hand to whoever investigates.', 'compromise-scanner-for-wp2shell' ); ?>"><?php echo esc_html__( 'Export report (.zip)', 'compromise-scanner-for-wp2shell' ); ?></a>
+					<a href="<?php echo esc_url( $export_url ); ?>" class="button" title="<?php echo esc_attr__( 'Download a zip with the report (JSON + text), the raw database rows an investigator needs to review, and a guide to the server logs to collect. Nothing is stored on the site.', 'compromise-scanner-for-wp2shell' ); ?>"><?php echo esc_html__( 'Export report (.zip)', 'compromise-scanner-for-wp2shell' ); ?></a>
 					<a href="<?php echo esc_url( $rescan_url ); ?>" class="button button-primary"><?php echo esc_html__( 'Run scan', 'compromise-scanner-for-wp2shell' ); ?></a>
 				</div>
 			</div>

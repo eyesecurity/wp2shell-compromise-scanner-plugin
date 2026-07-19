@@ -19,10 +19,13 @@ on any install, patched or not.
 ## Install
 Download the zip above, then Plugins → Add New → Upload Plugin → select the zip → Install →
 **Activate**. Open **wp2shell Scanner** in the admin menu, then click **Run scan** to see the scored
-verdict and the severity-graded findings. Use **Export report (.zip)** to download the result as a
-zip archive (JSON + plain-text report) for your records or to hand to whoever investigates. Remove
-the plugin any time with the **Remove this plugin** button on the scan screen (or deactivate/delete
-normally).
+verdict and the severity-graded findings. Use **Export report (.zip)** to download the result plus the raw
+database rows an investigator needs — the exploit hides its SQL injection and admin creation in a
+request body that web servers don't log, so those DB artifacts are the primary evidence. The archive
+holds the report (JSON + text), the relevant `oembed_cache` / `customize_changeset` / suspect-post /
+suspect-user / orphaned-usermeta rows and changed plugin files (never password hashes), and a
+`LOG-COLLECTION-GUIDE.txt` for the server-side logs to gather by hand. Remove the plugin any time with
+the **Remove this plugin** button on the scan screen (or deactivate/delete normally).
 
 ## Verdict
 Weighted, read-only indicators map to a score: **50+ Multiple indicators, 25–49 Some indicators,
