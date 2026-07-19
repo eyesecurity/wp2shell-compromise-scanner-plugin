@@ -3,7 +3,7 @@
  * Plugin Name:       Compromise Scanner for wp2shell
  * Plugin URI:        https://github.com/eyesecurity/wp2shell-compromise-scanner-plugin
  * Description:       Read-only forensic scanner that inspects the database and plugin directory for artifacts left by the WordPress core exploit chain tracked as CVE-2026-63030 and CVE-2026-60137. It reports a scored verdict on its own screen and changes nothing on the site.
- * Version:           1.0.1
+ * Version:           1.1.0
  * Requires at least: 5.6
  * Requires PHP:      7.2
  * Author:            Eye Security
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'WP2SHELL_SCAN_VERSION', '1.0.1' );
+define( 'WP2SHELL_SCAN_VERSION', '1.1.0' );
 define( 'WP2SHELL_SCAN_SLUG', 'compromise-scanner-for-wp2shell' );
 define( 'WP2SHELL_SCAN_OPTION', 'wp2shell_scan_result' );
 
@@ -261,6 +261,133 @@ function wp2shell_scan_severity_meta( $severity ) {
 }
 
 /**
+ * Assemble everything the scan knows into one machine-readable export payload.
+ *
+ * @param array $result  Scan result from wp2shell_scan_scan().
+ * @param array $vstatus Version status from wp2shell_scan_version_status().
+ * @return array
+ */
+function wp2shell_scan_export_payload( $result, $vstatus ) {
+	return array(
+		'generator'      => 'compromise-scanner-for-wp2shell/' . WP2SHELL_SCAN_VERSION,
+		'generated_utc'  => gmdate( 'Y-m-d\TH:i:s\Z' ),
+		'site'           => home_url(),
+		'wordpress'      => isset( $GLOBALS['wp_version'] ) ? (string) $GLOBALS['wp_version'] : '',
+		'php'            => PHP_VERSION,
+		'multisite'      => is_multisite(),
+		'version_status' => $vstatus,
+		'thresholds'     => array(
+			'review'      => 25,
+			'compromised' => 50,
+		),
+		'scan'           => $result,
+	);
+}
+
+/**
+ * Render the export payload as a plain-text report (matched checks first).
+ *
+ * @param array $payload Export payload from wp2shell_scan_export_payload().
+ * @return string
+ */
+function wp2shell_scan_export_text( $payload ) {
+	$scan    = $payload['scan'];
+	$verdict = isset( $scan['verdict'] ) ? $scan['verdict'] : 'clean';
+	$vmeta   = wp2shell_scan_verdict_meta( $verdict );
+	$order   = array( 'critical' => 0, 'high' => 1, 'medium' => 2, 'low' => 3 );
+	$items   = isset( $scan['items'] ) ? $scan['items'] : array();
+	usort( $items, function ( $a, $b ) use ( $order ) {
+		if ( $a['hit'] !== $b['hit'] ) {
+			return $a['hit'] ? -1 : 1;
+		}
+		$oa = isset( $order[ $a['severity'] ] ) ? $order[ $a['severity'] ] : 9;
+		$ob = isset( $order[ $b['severity'] ] ) ? $order[ $b['severity'] ] : 9;
+		return $oa <=> $ob;
+	} );
+
+	$lines   = array();
+	$lines[] = 'Compromise Scanner for wp2shell - forensic scan report';
+	$lines[] = str_repeat( '=', 54 );
+	$lines[] = 'Generated (UTC): ' . $payload['generated_utc'];
+	$lines[] = 'Site:            ' . $payload['site'];
+	$lines[] = 'WordPress:       ' . $payload['wordpress'] . ' (version status: ' . $payload['version_status']['status'] . ')';
+	$lines[] = 'PHP:             ' . $payload['php'];
+	$lines[] = 'Plugin:          ' . WP2SHELL_SCAN_VERSION;
+	$lines[] = 'Scan ran (UTC):  ' . ( isset( $scan['ran'] ) ? gmdate( 'Y-m-d H:i:s', (int) $scan['ran'] ) : '-' );
+	$lines[] = 'Verdict:         ' . $vmeta['badge'];
+	$lines[] = 'Score:           ' . ( isset( $scan['score'] ) ? (int) $scan['score'] : 0 ) . ' (Some indicators at 25, Multiple indicators at 50)';
+	$lines[] = '';
+	$lines[] = 'Findings (matched first):';
+	foreach ( $items as $item ) {
+		$lines[] = sprintf(
+			'[%s] %-8s %2d pts  %s%s',
+			$item['hit'] ? 'MATCHED' : '  --   ',
+			strtoupper( $item['severity'] ),
+			(int) $item['points'],
+			$item['label'],
+			'' !== $item['detail'] ? ' -- ' . $item['detail'] : ''
+		);
+	}
+	$lines[] = '';
+	$lines[] = 'Matched checks are not proof of a breach: each can have an ordinary cause and must be';
+	$lines[] = 'verified individually. An all-clear result is not a guarantee either. This report is';
+	$lines[] = 'best-effort and does not replace a proper investigation.';
+	return implode( "\n", $lines ) . "\n";
+}
+
+/**
+ * Handle the "Export report" action (nonce-protected): stream the current scan result
+ * as a zip archive (scan-report.json + scan-report.txt), or as plain JSON when
+ * ZipArchive is unavailable. The zip is built in a wp_tempnam() temp file that is
+ * deleted in the same request — the export never writes site data.
+ */
+add_action( 'admin_post_wp2shell_scan_export', function () {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		wp_die( esc_html__( 'You do not have permission to export this report.', 'compromise-scanner-for-wp2shell' ) );
+	}
+	check_admin_referer( 'wp2shell_scan_export' );
+
+	$payload = wp2shell_scan_export_payload( wp2shell_scan_scan( false ), wp2shell_scan_version_status() );
+	$json    = (string) wp_json_encode( $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
+	$host    = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+	$base    = sanitize_file_name( 'wp2shell-scan-report_' . $host . '_' . gmdate( 'Ymd-His' ) );
+
+	nocache_headers();
+
+	if ( class_exists( 'ZipArchive' ) ) {
+		if ( ! function_exists( 'wp_tempnam' ) || ! function_exists( 'WP_Filesystem' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+		}
+		$tmp = wp_tempnam( $base );
+		$zip = new ZipArchive();
+		if ( $tmp && true === $zip->open( $tmp, ZipArchive::OVERWRITE ) ) {
+			$zip->addFromString( $base . '/scan-report.json', $json );
+			$zip->addFromString( $base . '/scan-report.txt', wp2shell_scan_export_text( $payload ) );
+			$zip->close();
+			WP_Filesystem();
+			global $wp_filesystem;
+			$data = $wp_filesystem ? $wp_filesystem->get_contents( $tmp ) : false;
+			wp_delete_file( $tmp );
+			if ( false !== $data && '' !== $data ) {
+				header( 'Content-Type: application/zip' );
+				header( 'Content-Disposition: attachment; filename="' . $base . '.zip"' );
+				header( 'Content-Length: ' . strlen( $data ) );
+				echo $data; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Binary zip payload for a file download; escaping would corrupt it.
+				exit;
+			}
+		} elseif ( $tmp ) {
+			wp_delete_file( $tmp );
+		}
+	}
+
+	// Fallback: ZipArchive missing or the archive could not be written — serve the JSON directly.
+	header( 'Content-Type: application/json; charset=utf-8' );
+	header( 'Content-Disposition: attachment; filename="' . $base . '.json"' );
+	echo $json; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON file download produced by wp_json_encode(); escaping would corrupt it.
+	exit;
+} );
+
+/**
  * Register the admin menu entry.
  */
 add_action( 'admin_menu', function () {
@@ -393,6 +520,7 @@ function wp2shell_scan_render_page() {
 	} ) );
 
 	$rescan_url = wp_nonce_url( admin_url( 'admin-post.php?action=wp2shell_scan_rescan' ), 'wp2shell_scan_rescan' );
+	$export_url = wp_nonce_url( admin_url( 'admin-post.php?action=wp2shell_scan_export' ), 'wp2shell_scan_export' );
 	?>
 	<div class="wrap">
 		<h1 style="display:flex;align-items:center;gap:8px">
@@ -430,7 +558,8 @@ function wp2shell_scan_render_page() {
 					<div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:#646970"><?php echo esc_html__( 'Last scan', 'compromise-scanner-for-wp2shell' ); ?></div>
 					<div style="font-size:14px;padding-top:4px"><?php echo $ran ? esc_html( wp_date( 'Y-m-d H:i', $ran ) ) : esc_html__( 'never', 'compromise-scanner-for-wp2shell' ); ?></div>
 				</div>
-				<div style="margin-left:auto">
+				<div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+					<a href="<?php echo esc_url( $export_url ); ?>" class="button" title="<?php echo esc_attr__( 'Download the current result as a zip archive (JSON + plain text) to keep for your records or hand to whoever investigates.', 'compromise-scanner-for-wp2shell' ); ?>"><?php echo esc_html__( 'Export report (.zip)', 'compromise-scanner-for-wp2shell' ); ?></a>
 					<a href="<?php echo esc_url( $rescan_url ); ?>" class="button button-primary"><?php echo esc_html__( 'Run scan', 'compromise-scanner-for-wp2shell' ); ?></a>
 				</div>
 			</div>
