@@ -14,7 +14,7 @@ on any install, patched or not.
 ## Get it
 
 - **Download:** [`compromise-scanner-for-wp2shell.zip` — latest release](https://github.com/eyesecurity/wp2shell-compromise-scanner-plugin/releases/latest/download/compromise-scanner-for-wp2shell.zip)
-- **WordPress plugin directory:** [Compromise Scanner for wp2shell](https://wordpress.org/plugins/compromise-scanner-for-wp2shell/) *(placeholder — link goes live once the plugin is approved on WordPress.org)*
+- **WordPress plugin directory:** *(link goes live once the plugin is approved on WordPress.org)*
 
 ## Install
 Download the zip above, then Plugins → Add New → Upload Plugin → select the zip → Install →
