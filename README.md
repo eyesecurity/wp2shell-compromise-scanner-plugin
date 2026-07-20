@@ -13,7 +13,7 @@ on any install, patched or not.
 
 ## Get it
 
-- **Download:** [`compromise-scanner-for-wp2shell.zip` — latest release](https://github.com/eyesecurity/wp2shell-compromise-scanner-plugin/releases/latest/download/compromise-scanner-for-wp2shell.zip)
+- **Download:** [latest release as .zip](https://github.com/eyesecurity/wp2shell-compromise-scanner-plugin/releases/latest/download/compromise-scanner-for-wp2shell.zip)
 - **WordPress plugin directory:** *(link goes live once the plugin is approved on WordPress.org)*
 
 ## Install
